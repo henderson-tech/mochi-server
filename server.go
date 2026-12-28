@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -171,6 +172,8 @@ type Server struct {
 	Info         *system.Info         // values about the server commonly known as $SYS topics
 	loop         *loop                // loop contains tickers for the system event loop
 	done         chan bool            // indicate that the server is ending
+	serveMu      sync.Mutex           // held by Serve while it starts, so that Close waits for it
+	loopWg       sync.WaitGroup       // counts the running event loop, so that Close can wait for it
 	Log          *slog.Logger         // minimal no-alloc logger
 	hooks        *Hooks               // hooks contains hooks for extra functionality such as auth and persistent storage
 	inlineClient *Client              // inlineClient is a special client used for inline subscriptions and inline Publish
@@ -362,7 +365,19 @@ func (s *Server) AddListenersFromConfig(configs []listeners.Config) error {
 
 // Serve starts the event loops responsible for establishing client connections
 // on all attached listeners, publishing the system topics, and starting all hooks.
+// On a server that is already closed it starts nothing and returns
+// packets.ErrServerShuttingDown.
 func (s *Server) Serve() error {
+	// Serve reads and writes the stores itself. Close takes this lock before it
+	// stops anything, so it finds a server that has started or never will.
+	s.serveMu.Lock()
+	defer s.serveMu.Unlock()
+	select {
+	case <-s.done:
+		return packets.ErrServerShuttingDown
+	default:
+	}
+
 	s.Log.Info("mochi mqtt starting", "version", Version)
 	defer s.Log.Info("mochi mqtt server started")
 
@@ -393,7 +408,11 @@ func (s *Server) Serve() error {
 		}
 	}
 
-	go s.eventLoop()                            // spin up event loop for issuing $SYS values and closing server.
+	s.loopWg.Add(1)
+	go func() { // spin up event loop for issuing $SYS values and closing server.
+		defer s.loopWg.Done()
+		s.eventLoop()
+	}()
 	s.Listeners.ServeAll(s.EstablishConnection) // start listening on all listeners.
 	s.publishSysTopics()                        // begin publishing $SYS system values.
 	s.hooks.OnStarted()
@@ -1731,10 +1750,22 @@ func (s *Server) publishSysTopics() {
 }
 
 // Close attempts to gracefully shut down the server, all listeners, clients, and stores.
+// It waits for a Serve that is still starting, for every connection's handler and
+// for the event loop, so it must not be called from inside a hook or an inline
+// subscription's handler: start it in a goroutine there. It does not wait for a
+// client's write loop, which may still be in OnPublishDropped.
 func (s *Server) Close() error {
+	s.serveMu.Lock()
 	close(s.done)
+	s.serveMu.Unlock()
+
 	s.Log.Info("gracefully stopping server")
 	s.Listeners.CloseAll(s.closeListenerClients)
+
+	// The event loop calls hooks too, and a storage hook closes its database
+	// in Stop: a round still running then would write to a closed store. The
+	// wait comes after the clients are gone, so no slow client can hold it.
+	s.loopWg.Wait()
 	s.hooks.OnStopped()
 	s.hooks.Stop()
 
