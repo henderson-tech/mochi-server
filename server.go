@@ -172,6 +172,7 @@ type Server struct {
 	Info         *system.Info         // values about the server commonly known as $SYS topics
 	loop         *loop                // loop contains tickers for the system event loop
 	done         chan bool            // indicate that the server is ending
+	loopMu       sync.Mutex           // orders the event loop's start against Close
 	loopWg       sync.WaitGroup       // counts the running event loop, so that Close can wait for it
 	Log          *slog.Logger         // minimal no-alloc logger
 	hooks        *Hooks               // hooks contains hooks for extra functionality such as auth and persistent storage
@@ -395,16 +396,31 @@ func (s *Server) Serve() error {
 		}
 	}
 
-	s.loopWg.Add(1)
-	go func() { // spin up event loop for issuing $SYS values and closing server.
-		defer s.loopWg.Done()
-		s.eventLoop()
-	}()
+	s.startEventLoop()                          // spin up event loop for issuing $SYS values and closing server.
 	s.Listeners.ServeAll(s.EstablishConnection) // start listening on all listeners.
 	s.publishSysTopics()                        // begin publishing $SYS system values.
 	s.hooks.OnStarted()
 
 	return nil
+}
+
+// startEventLoop starts the event loop, unless the server is already closing:
+// Close either sees the loop and waits for it, or it never starts.
+func (s *Server) startEventLoop() {
+	s.loopMu.Lock()
+	defer s.loopMu.Unlock()
+
+	select {
+	case <-s.done:
+		return
+	default:
+	}
+
+	s.loopWg.Add(1)
+	go func() {
+		defer s.loopWg.Done()
+		s.eventLoop()
+	}()
 }
 
 // eventLoop loops forever, running various server housekeeping methods at different intervals.
@@ -1738,7 +1754,10 @@ func (s *Server) publishSysTopics() {
 
 // Close attempts to gracefully shut down the server, all listeners, clients, and stores.
 func (s *Server) Close() error {
+	s.loopMu.Lock()
 	close(s.done)
+	s.loopMu.Unlock()
+
 	s.Log.Info("gracefully stopping server")
 	s.Listeners.CloseAll(s.closeListenerClients)
 

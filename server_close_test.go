@@ -81,3 +81,26 @@ func TestServerCloseWithoutServe(t *testing.T) {
 		t.Fatal("Close waits for an event loop that was never started")
 	}
 }
+
+// A Serve that is still starting when the server closes starts no event loop
+// behind Close's back.
+func TestEventLoopDoesNotStartAfterClose(t *testing.T) {
+	h := &tickHook{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+		stopped: make(chan bool, 1),
+	}
+	s := newServer()
+	require.NoError(t, s.AddHook(h, nil))
+	s.loop.sysTopics = time.NewTicker(time.Millisecond)
+	require.NoError(t, s.Close())
+
+	h.hold.Store(true)
+	close(h.release)
+	s.startEventLoop()
+	select {
+	case <-h.entered:
+		t.Fatal("the event loop ran on a closed server")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
