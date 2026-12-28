@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mochi-mqtt/server/v2/packets"
 	"github.com/mochi-mqtt/server/v2/system"
 
 	"github.com/stretchr/testify/require"
@@ -82,25 +83,51 @@ func TestServerCloseWithoutServe(t *testing.T) {
 	}
 }
 
-// A Serve that is still starting when the server closes starts no event loop
-// behind Close's back.
-func TestEventLoopDoesNotStartAfterClose(t *testing.T) {
+// Serve publishes the first tick itself, so a Close that arrives while it is
+// still starting waits for that one too.
+func TestServerCloseWaitsForServe(t *testing.T) {
 	h := &tickHook{
 		entered: make(chan struct{}),
 		release: make(chan struct{}),
 		stopped: make(chan bool, 1),
 	}
+	h.hold.Store(true)
 	s := newServer()
 	require.NoError(t, s.AddHook(h, nil))
-	s.loop.sysTopics = time.NewTicker(time.Millisecond)
+
+	served := make(chan error, 1)
+	go func() { served <- s.Serve() }()
+	<-h.entered // Serve's own tick: the event loop's first is a second away
+
+	closed := make(chan error, 1)
+	go func() { closed <- s.Close() }()
+
+	select {
+	case <-h.stopped:
+		close(h.release)
+		t.Fatal("Close stopped the hooks while Serve was still calling one")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	close(h.release)
+	require.True(t, <-h.stopped, "the hook was stopped before its tick returned")
+	require.NoError(t, <-served)
+	require.NoError(t, <-closed)
+}
+
+// A server that has been closed starts nothing, its first tick included.
+func TestServeAfterCloseStartsNothing(t *testing.T) {
+	h := &tickHook{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+		stopped: make(chan bool, 1),
+	}
+	close(h.release)
+	h.hold.Store(true)
+	s := newServer()
+	require.NoError(t, s.AddHook(h, nil))
 	require.NoError(t, s.Close())
 
-	h.hold.Store(true)
-	close(h.release)
-	s.startEventLoop()
-	select {
-	case <-h.entered:
-		t.Fatal("the event loop ran on a closed server")
-	case <-time.After(20 * time.Millisecond):
-	}
+	require.ErrorIs(t, s.Serve(), packets.ErrServerShuttingDown)
+	require.False(t, h.finished.Load(), "a closed server ticked")
 }
