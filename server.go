@@ -1750,9 +1750,10 @@ func (s *Server) publishSysTopics() {
 }
 
 // Close attempts to gracefully shut down the server, all listeners, clients, and stores.
-// It waits for a Serve that is still starting, for every client's hooks and for
-// the event loop, so it must not be called from inside a hook or an inline
-// subscription's handler: start it in a goroutine there.
+// It waits for a Serve that is still starting, for every connection's handler and
+// for the event loop, so it must not be called from inside a hook or an inline
+// subscription's handler: start it in a goroutine there. It does not wait for a
+// client's write loop, which may still be in OnPublishDropped.
 func (s *Server) Close() error {
 	s.serveMu.Lock()
 	close(s.done)

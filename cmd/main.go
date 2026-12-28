@@ -6,6 +6,7 @@ package main
 
 import (
 	"crypto/tls"
+	"errors"
 	"flag"
 	"log"
 	"os"
@@ -15,6 +16,7 @@ import (
 	mqtt "github.com/mochi-mqtt/server/v2"
 	"github.com/mochi-mqtt/server/v2/hooks/auth"
 	"github.com/mochi-mqtt/server/v2/listeners"
+	"github.com/mochi-mqtt/server/v2/packets"
 )
 
 func main() {
@@ -81,7 +83,7 @@ func main() {
 
 	go func() {
 		err := server.Serve()
-		if err != nil {
+		if err != nil && !errors.Is(err, packets.ErrServerShuttingDown) { // a signal during startup closes it first
 			log.Fatal(err)
 		}
 	}()
