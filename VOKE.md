@@ -49,6 +49,7 @@ disconnected.
 | `d40bbbf` storage: a stored message keeps its absolute expiry | `storage.Message` had no `Expiry` field, so a message restored after a restart had no deadline. | none |
 | `feecf0e` test: PUBACK follows OnPublish; Ignore skips retain and fan-out | Tests that pin the publish-hook contract Voke builds on. | none |
 | `b9dcc01` server: a connection lost at its CONNACK ends like any other | A connection that failed after authentication but before its read loop (the CONNACK write to a peer that reset the socket, or the resend of a resumed session) returned without `OnDisconnect`, without its Will, and left a clean session in `s.Clients`, for a 3.1.1 client by default forever. Every exit after authentication now runs the read loop's end bookkeeping, and an earlier connection's delayed Will is dropped before the CONNACK, not after it. | none filed |
+| `dc38c7d` server: Close waits for the event loop before it stops the hooks | `Close` signalled the event loop to end but did not wait for it. A housekeeping round still running then (a `$SYS` tick, an expiry sweep) wrote to a store that `Close` had already closed, and pebble panics on that, which ended the whole process. | none filed |
 
 ### Known gaps that stay unfixed
 
