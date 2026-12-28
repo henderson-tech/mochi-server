@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -171,6 +172,7 @@ type Server struct {
 	Info         *system.Info         // values about the server commonly known as $SYS topics
 	loop         *loop                // loop contains tickers for the system event loop
 	done         chan bool            // indicate that the server is ending
+	loopWg       sync.WaitGroup       // counts the running event loop, so that Close can wait for it
 	Log          *slog.Logger         // minimal no-alloc logger
 	hooks        *Hooks               // hooks contains hooks for extra functionality such as auth and persistent storage
 	inlineClient *Client              // inlineClient is a special client used for inline subscriptions and inline Publish
@@ -393,7 +395,11 @@ func (s *Server) Serve() error {
 		}
 	}
 
-	go s.eventLoop()                            // spin up event loop for issuing $SYS values and closing server.
+	s.loopWg.Add(1)
+	go func() { // spin up event loop for issuing $SYS values and closing server.
+		defer s.loopWg.Done()
+		s.eventLoop()
+	}()
 	s.Listeners.ServeAll(s.EstablishConnection) // start listening on all listeners.
 	s.publishSysTopics()                        // begin publishing $SYS system values.
 	s.hooks.OnStarted()
@@ -1735,6 +1741,11 @@ func (s *Server) Close() error {
 	close(s.done)
 	s.Log.Info("gracefully stopping server")
 	s.Listeners.CloseAll(s.closeListenerClients)
+
+	// The event loop calls hooks too, and a storage hook closes its database
+	// in Stop: a round still running then would write to a closed store. The
+	// wait comes after the clients are gone, so no slow client can hold it.
+	s.loopWg.Wait()
 	s.hooks.OnStopped()
 	s.hooks.Stop()
 
